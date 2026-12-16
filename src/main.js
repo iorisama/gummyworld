@@ -414,9 +414,40 @@ playerNameInput.value = currentProfile.name;
 roomCodeInput.value = currentRoomCode;
 customColorInput.value = currentProfile.color;
 
-function updateSetupValidation() {
-  const cleanName = sanitizePlayerName(playerNameInput.value);
-  if (playerNameInput.value !== cleanName) {
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to legacy textarea copy
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function updateSetupValidation(e) {
+  // Avoid mutating input.value during active mobile IME composition (prevents Android/iOS keyboard wipe)
+  const isComposing = Boolean(e?.isComposing);
+  const raw = playerNameInput.value;
+  const cleanName = sanitizePlayerName(raw);
+  if (!isComposing && /[^a-zA-Z0-9]/.test(raw)) {
     playerNameInput.value = cleanName;
   }
   const isNameValid = cleanName.length >= 2 && cleanName.length <= 15;
@@ -436,10 +467,14 @@ function updateSetupValidation() {
   joinSubmitBtn.disabled = !(isNameValid && isColorValid);
 }
 
-function updateRoomInputValidation() {
-  const cleanCode = normalizeRoomCodeInput(roomCodeInput.value);
-  if (roomCodeInput.value !== cleanCode) {
-    roomCodeInput.value = cleanCode;
+function updateRoomInputValidation(e) {
+  // Do NOT overwrite input.value just for case conversion (CSS handles visual uppercase!)
+  // Overwriting during mobile IME composition causes Android/iOS keyboards to erase typed letters.
+  const isComposing = Boolean(e?.isComposing);
+  const raw = roomCodeInput.value;
+  const cleanCode = normalizeRoomCodeInput(raw);
+  if (!isComposing && /[^a-zA-Z0-9]/.test(raw)) {
+    roomCodeInput.value = raw.replace(/[^a-zA-Z0-9]/g, '').slice(0, 5);
   }
   const isValid = cleanCode.length === 5;
   btnJoinRoom.disabled = !isValid;
@@ -448,12 +483,13 @@ function updateRoomInputValidation() {
     roomErrorEl.textContent = `✓ Siap gabung ke Ruang ${cleanCode} (tidak sensitif huruf besar/kecil).`;
     roomErrorEl.classList.add('ok');
   } else {
-    roomErrorEl.textContent = 'Masukkan tepat 5 karakter (huruf & angka).';
+    roomErrorEl.textContent = `Masukkan tepat 5 karakter huruf & angka (${cleanCode.length}/5).`;
     roomErrorEl.classList.remove('ok');
   }
 }
 
 roomCodeInput.addEventListener('input', updateRoomInputValidation);
+roomCodeInput.addEventListener('compositionend', updateRoomInputValidation);
 updateRoomInputValidation();
 
 function enterWorldWithRoom(code) {
@@ -512,11 +548,8 @@ btnBackToSetup.addEventListener('click', () => {
 });
 
 roomCodePill.addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(currentRoomCode);
-  } catch {
-    // fallback if clipboard API restricted
-  }
+  if (!currentRoomCode) return;
+  await copyTextToClipboard(currentRoomCode);
   hudRoomCodeEl.textContent = 'Tersalin!';
   roomCodePill.classList.add('copied');
   appendSystemMessage(`🔑 Kode ruangan ${currentRoomCode} berhasil disalin!`);
@@ -551,6 +584,7 @@ function renderColorSwatches() {
 }
 
 playerNameInput.addEventListener('input', updateSetupValidation);
+playerNameInput.addEventListener('compositionend', updateSetupValidation);
 customColorInput.addEventListener('input', (e) => {
   selectColor(e.target.value, 'Warna Kustom');
 });
