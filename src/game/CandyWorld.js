@@ -320,6 +320,7 @@ export class CandyWorld {
     });
     const plaza = new THREE.Mesh(plazaGeo, plazaMat);
     plaza.position.set(0, 0.02, 2);
+    plaza.rotation.y = Math.PI / 2; // Align "2nd" upright facing the stage
     plaza.receiveShadow = true;
     this.scene.add(plaza);
 
