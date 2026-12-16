@@ -226,7 +226,7 @@ export class CandyWorld {
     this.balloons = [];
     this.floatingItems = [];
     this.bannerGroup = null;
-    this.worldRadius = 42;
+    this.worldRadius = 36;
 
     this._setupSkyAndLights();
     this._buildTerrain();
@@ -351,9 +351,14 @@ export class CandyWorld {
         })
       );
       hill.scale.set(1.2, 0.52, 1.2);
-      hill.position.set(Math.cos(angle) * dist, -radius * 0.12, Math.sin(angle) * dist);
+      const hx = Math.cos(angle) * dist;
+      const hz = Math.sin(angle) * dist;
+      hill.position.set(hx, -radius * 0.12, hz);
       hill.receiveShadow = true;
       this.scene.add(hill);
+
+      // Register solid hill collider matching its ground footprint so players never clip into hills
+      this.colliders.push({ x: hx, z: hz, r: radius * 1.18 });
     }
   }
 
