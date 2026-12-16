@@ -1,51 +1,35 @@
 import { io } from 'socket.io-client';
-import { joinRoom } from 'trystero/nostr';
+import { MqttRealtimeClient } from './MqttRealtimeClient.js';
 
-const RELIABLE_NOSTR_RELAYS = [
-  'wss://relay.damus.io',
-  'wss://nos.lol',
-  'wss://relay.primal.net',
-  'wss://relay.snort.social',
-  'wss://relay.nostr.band',
-  'wss://nostr.mom',
-];
-
-const RTC_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-};
+export const MAX_PLAYERS_PER_ROOM = 25;
+const PEER_TIMEOUT_MS = 14000;
 
 /**
  * Dual-mode Multiplayer NetworkManager:
- * 1. Automatically connects to Socket.IO when running locally (`npm run dev`)
- *    or when `VITE_SOCKET_URL` is configured.
- * 2. When deployed to Vercel (static hosting without persistent WebSockets),
- *    seamlessly uses WebRTC P2P Mesh (Trystero) + BroadcastChannel so players
- *    across devices & tabs can still walk, chat, emote, and launch fireworks together!
+ * 1. Connects to local/custom Socket.IO server when `/api/health` responds (local `npm run dev` or `VITE_SOCKET_URL`).
+ * 2. When deployed on Vercel (static hosting), connects via pure-browser WebSocket MQTT
+ *    (`wss://broker.emqx.io:8084/mqtt` with automatic failover to `wss://broker.hivemq.com:8884/mqtt`)
+ *    + BroadcastChannel. Works reliably across ALL WiFi, 4G/5G CGNAT, iOS, Android, and Desktop!
  */
-export const MAX_PLAYERS_PER_ROOM = 25;
-
 export class NetworkManager {
   constructor(callbacks = {}) {
     this.cb = callbacks;
-    this.mode = 'offline'; // 'socket.io' | 'p2p-vercel'
+    this.mode = 'offline'; // 'socket.io' | 'cloud-ws'
     this.selfId = `gummy-${Math.random().toString(36).slice(2, 9)}`;
     this.roomCode = 'GUMMY';
     this.localProfile = null;
-    this.localState = { x: 0, y: 0.08, z: 8, rotY: Math.PI, moving: false };
+    this.localState = { x: 0, y: 0.08, z: 8, rotY: Math.PI, moving: false, pose: null };
 
     this.socket = null;
-    this.p2pRoom = null;
-    this.p2pActions = {};
+    this.mqtt = null;
     this.bc = null;
-    this.peers = new Map();
+    this.peers = new Map(); // id -> { ...playerData, _lastSeen }
     this.heartbeatInterval = null;
+    this.cleanupInterval = null;
   }
 
   async connect(profile, initialState, roomCode = 'GUMMY') {
+    this.disconnect();
     this.roomCode = String(roomCode || 'GUMMY')
       .replace(/[^a-zA-Z0-9]/g, '')
       .toUpperCase()
@@ -59,13 +43,16 @@ export class NetworkManager {
     let hasSocketServer = false;
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1600);
+      const timeout = setTimeout(() => controller.abort(), 1400);
       const res = await fetch(healthUrl, { signal: controller.signal });
       clearTimeout(timeout);
       if (res.ok) {
-        const data = await res.json();
-        if (data && data.service === 'gummyland-socket-server') {
-          hasSocketServer = true;
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = await res.json();
+          if (data && data.service === 'gummyland-socket-server') {
+            hasSocketServer = true;
+          }
         }
       }
     } catch {
@@ -75,7 +62,7 @@ export class NetworkManager {
     if (hasSocketServer) {
       this._connectSocketIO(customSocketUrl);
     } else {
-      this._connectVercelP2P();
+      this._connectCloudWebSocket();
     }
   }
 
@@ -157,156 +144,148 @@ export class NetworkManager {
     });
   }
 
-  _connectVercelP2P() {
-    this.mode = 'p2p-vercel';
-    this.cb.onStatus?.('p2p-vercel', 'P2P Live (Vercel)');
+  _connectCloudWebSocket() {
+    this.mode = 'cloud-ws';
+    this.cb.onStatus?.('p2p-vercel', 'Menghubungkan...');
     this.cb.onPlayerCountChange?.(1);
 
-    // 1. BroadcastChannel scoped to this 5-char room code
+    const makeHelloPacket = () => ({
+      id: this.selfId,
+      ...this.localProfile,
+      ...this.localState,
+    });
+
+    // 1. BroadcastChannel for instant multi-tab sync on the same browser
     if (typeof BroadcastChannel !== 'undefined') {
       this.bc = new BroadcastChannel(`gummyland-room-${this.roomCode}`);
       this.bc.onmessage = (ev) => {
         const msg = ev.data;
         if (!msg || msg.senderId === this.selfId) return;
-        this._handleP2PEvent(msg.type, msg.payload, msg.senderId);
+        this._handleCloudEvent(msg.type, msg.payload, msg.senderId);
       };
       this.bc.postMessage({
         type: 'hello',
         senderId: this.selfId,
-        payload: { id: this.selfId, ...this.localProfile, ...this.localState },
+        payload: makeHelloPacket(),
       });
     }
 
-    // 2. Trystero WebRTC P2P Mesh via browser-native Nostr relays (zero Node polyfills!)
-    try {
-      const room = joinRoom(
-        {
-          appId: 'gummyland-happy2ndannivgummy-v2',
-          relayUrls: RELIABLE_NOSTR_RELAYS,
-          relayRedundancy: 4,
-          rtcConfig: RTC_CONFIG,
-        },
-        `candy-room-${this.roomCode}`
-      );
-      this.p2pRoom = room;
+    // 2. Pure-browser WebSocket MQTT Pub/Sub (zero WebRTC NAT/firewall issues!)
+    const topic = `gummyland/2ndanniv/v3/${this.roomCode}`;
+    this.mqtt = new MqttRealtimeClient({
+      topic,
+      clientId: `${this.selfId}_${Date.now().toString(36).slice(-4)}`,
+      onStatus: (_state, label) => {
+        this.cb.onStatus?.('p2p-vercel', label);
+      },
+      onReady: () => {
+        // Announce ourselves immediately & request existing players in the room
+        this._publishCloud('hello', makeHelloPacket());
+        this._publishCloud('who', { id: this.selfId });
+      },
+      onMessage: (msg) => {
+        if (!msg || msg.senderId === this.selfId) return;
+        this._handleCloudEvent(msg.type, msg.payload, msg.senderId);
+      },
+    });
+    this.mqtt.connect();
 
-      const [sendHello, getHello] = room.makeAction('hello');
-      const [sendMove, getMove] = room.makeAction('move');
-      const [sendChat, getChat] = room.makeAction('chat');
-      const [sendEmote, getEmote] = room.makeAction('emote');
-      const [sendFireworks, getFireworks] = room.makeAction('fw');
-
-      this.p2pActions = { sendHello, sendMove, sendChat, sendEmote, sendFireworks };
-
-      const makeHelloPacket = () => ({
-        id: this.selfId,
-        ...this.localProfile,
-        ...this.localState,
-      });
-
-      room.onPeerJoin((peerId) => {
-        // Send immediately and once more after 700ms so late channel opens never miss it
-        sendHello(makeHelloPacket(), peerId);
-        setTimeout(() => {
-          if (this.p2pRoom === room) {
-            try {
-              sendHello(makeHelloPacket(), peerId);
-            } catch {
-              // ignore if peer already left
-            }
-          }
-        }, 700);
-      });
-
-      room.onPeerLeave((peerId) => {
-        // Find peer by rtcPeerId or id
-        for (const [id, p] of this.peers.entries()) {
-          if (p._rtcPeerId === peerId || id === peerId) {
-            this.peers.delete(id);
-            this.cb.onPlayerLeave?.(id);
-            this.cb.onSystemMessage?.(`👋 ${p.name} meninggalkan kerajaan.`);
-            this.cb.onPlayerCountChange?.(this.peers.size + 1);
-            break;
-          }
-        }
-      });
-
-      getHello((data, peerId) => {
-        this._handleP2PEvent('hello', { ...data, _rtcPeerId: peerId }, data.id || peerId);
-      });
-      getMove((data, peerId) => {
-        this._handleP2PEvent('move', data, data.id || peerId);
-      });
-      getChat((data, peerId) => {
-        this._handleP2PEvent('chat', data, data.playerId || peerId);
-      });
-      getEmote((data, peerId) => {
-        this._handleP2PEvent('emote', data, data.playerId || peerId);
-      });
-      getFireworks((data, peerId) => {
-        this._handleP2PEvent('fw', data, peerId);
-      });
-    } catch (err) {
-      console.warn('[NetworkManager] P2P WebRTC unavailable, using local BroadcastChannel:', err);
-    }
-
-    // Periodic hello/keepalive across BOTH WebRTC peers and same-browser tabs
+    // Periodic heartbeat every 4s so late joiners & presence stay 100% synced
     this.heartbeatInterval = setInterval(() => {
-      const packet = {
-        id: this.selfId,
-        ...this.localProfile,
-        ...this.localState,
-      };
+      this._publishCloud('hello', makeHelloPacket());
+    }, 4000);
+
+    // Clean up disconnected peers who haven't sent any packet for 14s
+    this.cleanupInterval = setInterval(() => {
+      const now = Date.now();
+      for (const [id, p] of this.peers.entries()) {
+        if (now - (p._lastSeen || 0) > PEER_TIMEOUT_MS) {
+          this.peers.delete(id);
+          this.cb.onPlayerLeave?.(id);
+          this.cb.onSystemMessage?.(`👋 ${p.name} meninggalkan kerajaan.`);
+          this.cb.onPlayerCountChange?.(this.peers.size + 1);
+        }
+      }
+    }, 3000);
+
+    const handleLeave = () => {
+      this._publishCloud('leave', { id: this.selfId });
+    };
+    window.addEventListener('beforeunload', handleLeave);
+    window.addEventListener('pagehide', handleLeave);
+  }
+
+  _publishCloud(type, payload) {
+    const envelope = { type, senderId: this.selfId, payload };
+    this.mqtt?.publish(envelope);
+    if (this.bc) {
       try {
-        this.p2pActions.sendHello?.(packet);
+        this.bc.postMessage(envelope);
       } catch {
         // ignore
       }
-      this._broadcastLocal('hello', packet);
-    }, 3500);
-
-    window.addEventListener('beforeunload', () => {
-      if (this.bc) {
-        this.bc.postMessage({ type: 'leave', senderId: this.selfId, payload: { id: this.selfId } });
-      }
-      if (this.p2pRoom) {
-        try {
-          this.p2pRoom.leave();
-        } catch {
-          // ignore
-        }
-      }
-    });
+    }
   }
 
-  _handleP2PEvent(type, payload, senderId) {
+  _handleCloudEvent(type, payload, senderId) {
     if (!payload || senderId === this.selfId) return;
+    const now = Date.now();
+
+    if (type === 'who') {
+      // Someone just joined and asked who is here — immediately reply with our hello!
+      this._publishCloud('hello', {
+        id: this.selfId,
+        ...this.localProfile,
+        ...this.localState,
+      });
+      return;
+    }
 
     if (type === 'hello') {
       const id = payload.id || senderId;
-      const isNew = !this.peers.has(id);
-      if (isNew && this.peers.size >= MAX_PLAYERS_PER_ROOM - 1) {
-        // Enforce 25-player cap per room in Vercel P2P mode
-        this.cb.onRoomFull?.(this.roomCode, MAX_PLAYERS_PER_ROOM);
-        this.disconnect();
-        return;
-      }
-      this.peers.set(id, payload);
-      if (isNew) {
+      const existing = this.peers.get(id);
+      if (!existing) {
+        if (this.peers.size >= MAX_PLAYERS_PER_ROOM - 1) {
+          this.cb.onRoomFull?.(this.roomCode, MAX_PLAYERS_PER_ROOM);
+          this.disconnect();
+          return;
+        }
+        this.peers.set(id, { ...payload, _lastSeen: now });
         this.cb.onPlayerJoin?.(payload);
         this.cb.onSystemMessage?.(`🍬 ${payload.name} bergabung ke Kerajaan Permen!`);
         this.cb.onPlayerCountChange?.(this.peers.size + 1);
-        // Reply with our own profile so the newcomer sees us immediately
-        this._broadcastLocal('hello', {
+        // Reply immediately so the newcomer sees us right away
+        this._publishCloud('hello', {
           id: this.selfId,
           ...this.localProfile,
           ...this.localState,
         });
       } else {
-        this.cb.onPlayerUpdate?.(payload);
+        const profileChanged = existing.name !== payload.name || existing.color !== payload.color;
+        this.peers.set(id, { ...existing, ...payload, _lastSeen: now });
+        if (profileChanged) {
+          this.cb.onPlayerUpdate?.(payload);
+        }
+        this.cb.onPlayerMove?.({
+          id,
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          rotY: payload.rotY,
+          moving: Boolean(payload.moving),
+          pose: payload.pose || null,
+        });
       }
     } else if (type === 'move') {
-      this.cb.onPlayerMove?.(payload);
+      const id = payload.id || senderId;
+      const existing = this.peers.get(id);
+      if (existing) {
+        existing._lastSeen = now;
+        this.cb.onPlayerMove?.(payload);
+      } else {
+        // Missed initial hello — ask them to re-introduce!
+        this._publishCloud('who', { id: this.selfId });
+      }
     } else if (type === 'chat') {
       this.cb.onChatMessage?.(payload, false);
     } else if (type === 'emote') {
@@ -325,20 +304,12 @@ export class NetworkManager {
     }
   }
 
-  _broadcastLocal(type, payload) {
-    if (this.bc) {
-      this.bc.postMessage({ type, senderId: this.selfId, payload });
-    }
-  }
-
   sendMove(state) {
     this.localState = state;
     if (this.mode === 'socket.io' && this.socket?.connected) {
       this.socket.emit('player:move', state);
-    } else if (this.mode === 'p2p-vercel') {
-      const packet = { id: this.selfId, ...state };
-      this.p2pActions.sendMove?.(packet);
-      this._broadcastLocal('move', packet);
+    } else if (this.mode === 'cloud-ws') {
+      this._publishCloud('move', { id: this.selfId, ...state });
     }
   }
 
@@ -346,10 +317,12 @@ export class NetworkManager {
     this.localProfile = { ...this.localProfile, ...profile };
     if (this.mode === 'socket.io' && this.socket?.connected) {
       this.socket.emit('player:profile', this.localProfile);
-    } else if (this.mode === 'p2p-vercel') {
-      const packet = { id: this.selfId, ...this.localProfile, ...this.localState };
-      this.p2pActions.sendHello?.(packet);
-      this._broadcastLocal('hello', packet);
+    } else if (this.mode === 'cloud-ws') {
+      this._publishCloud('hello', {
+        id: this.selfId,
+        ...this.localProfile,
+        ...this.localState,
+      });
     }
   }
 
@@ -369,8 +342,7 @@ export class NetworkManager {
         timestamp: Date.now(),
       };
       this.cb.onChatMessage?.(msg, false);
-      this.p2pActions.sendChat?.(msg);
-      this._broadcastLocal('chat', msg);
+      this._publishCloud('chat', msg);
     }
   }
 
@@ -384,8 +356,7 @@ export class NetworkManager {
         type,
       };
       this.cb.onEmote?.(payload);
-      this.p2pActions.sendEmote?.(payload);
-      this._broadcastLocal('emote', payload);
+      this._publishCloud('emote', payload);
     }
   }
 
@@ -393,6 +364,10 @@ export class NetworkManager {
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
+    }
+    if (this.cleanupInterval) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = null;
     }
     if (this.socket) {
       try {
@@ -402,13 +377,9 @@ export class NetworkManager {
       }
       this.socket = null;
     }
-    if (this.p2pRoom) {
-      try {
-        this.p2pRoom.leave();
-      } catch {
-        // ignore
-      }
-      this.p2pRoom = null;
+    if (this.mqtt) {
+      this.mqtt.close();
+      this.mqtt = null;
     }
     if (this.bc) {
       try {
@@ -427,8 +398,7 @@ export class NetworkManager {
     } else {
       const payload = { by: this.localProfile?.name || 'Gummy Guest' };
       this.cb.onFireworks?.(payload);
-      this.p2pActions.sendFireworks?.(payload);
-      this._broadcastLocal('fw', payload);
+      this._publishCloud('fw', payload);
     }
   }
 }
