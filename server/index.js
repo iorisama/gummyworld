@@ -70,6 +70,13 @@ io.on('connection', (socket) => {
 
   socket.on('player:join', (profile = {}) => {
     const roomCode = normalizeRoomCode(profile.roomCode);
+    const isJoiningExisting = profile.action === 'join';
+
+    if (isJoiningExisting && !rooms.has(roomCode)) {
+      socket.emit('room:not_found', { roomCode });
+      return;
+    }
+
     const room = getOrCreateRoom(roomCode);
 
     if (room.players.size >= MAX_PLAYERS_PER_ROOM) {

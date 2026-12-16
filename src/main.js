@@ -259,11 +259,46 @@ function initializeCandyWorld() {
         statusDotEl.classList.remove('p2p');
       }
     },
-    onRoomFull(roomCode, maxPlayers) {
-      // Return player cleanly to Room Choice modal with a clear message
+    onJoined(roomCode) {
+      // Confirmed room exists (or created) -> reveal the 3D Candy Kingdom!
+      currentRoomCode = roomCode;
+      hudRoomCodeEl.textContent = currentRoomCode;
+      localAvatar.updateProfile(currentProfile);
+      localTag.nameSpan.textContent = currentProfile.name;
+      localTag.dot.style.background = currentProfile.color;
+      btnJoinRoom.textContent = 'Join Room';
+      btnCreateRoom.disabled = false;
+      updateRoomInputValidation();
+
+      roomFullAlert.classList.add('hidden');
+      roomModal.classList.add('hidden');
+      setupScreen.classList.add('hidden');
+      worldContainer.classList.remove('world-hidden');
+      hudElements.forEach((el) => el.classList.remove('hidden'));
+      setChatOpen(false);
+      controller.inputEnabled = true;
+
+      appendSystemMessage(`🎂 Selamat datang di Ruang ${currentRoomCode}! Happy2ndAnnivGummy! 🍬`);
+      showWelcomeGuide();
+    },
+    onRoomNotFound(roomCode) {
       controller.inputEnabled = false;
       hudElements.forEach((el) => el.classList.add('hidden'));
       worldContainer.classList.add('world-hidden');
+      btnJoinRoom.textContent = 'Join Room';
+      btnCreateRoom.disabled = false;
+      updateRoomInputValidation();
+      roomFullAlert.textContent = `Ruang ${roomCode} tidak ditemukan! Pastikan kode 5 digit benar dari temanmu, atau klik "Create Room" untuk membuat ruangan baru.`;
+      roomFullAlert.classList.remove('hidden');
+      roomModal.classList.remove('hidden');
+    },
+    onRoomFull(roomCode, maxPlayers) {
+      controller.inputEnabled = false;
+      hudElements.forEach((el) => el.classList.add('hidden'));
+      worldContainer.classList.add('world-hidden');
+      btnJoinRoom.textContent = 'Join Room';
+      btnCreateRoom.disabled = false;
+      updateRoomInputValidation();
       roomFullAlert.textContent = `Ruang ${roomCode} sudah penuh (maksimal ${maxPlayers} pemain). Silakan buat ruangan baru atau masukkan kode ruangan lain!`;
       roomFullAlert.classList.remove('hidden');
       roomModal.classList.remove('hidden');
@@ -348,20 +383,6 @@ function initializeCandyWorld() {
       appendSystemMessage(`🎆 ${by} menyalakan kembang api Happy2ndAnnivGummy!`);
     },
   });
-
-  appendSystemMessage(`🎂 Selamat datang di Ruang ${currentRoomCode}! Happy2ndAnnivGummy! 🍬`);
-  network.connect(
-    currentProfile,
-    {
-      x: controller.position.x,
-      y: controller.position.y,
-      z: controller.position.z,
-      rotY: controller.rotationY,
-      moving: false,
-      pose: null,
-    },
-    currentRoomCode
-  );
 }
 
 // =========================================================================
@@ -492,42 +513,42 @@ roomCodeInput.addEventListener('input', updateRoomInputValidation);
 roomCodeInput.addEventListener('compositionend', updateRoomInputValidation);
 updateRoomInputValidation();
 
-function enterWorldWithRoom(code) {
+function enterWorldWithRoom(code, action = 'create') {
   currentRoomCode = normalizeRoomCodeInput(code);
-  hudRoomCodeEl.textContent = currentRoomCode;
   roomFullAlert.classList.add('hidden');
-  roomModal.classList.add('hidden');
-  setupScreen.classList.add('hidden');
-  worldContainer.classList.remove('world-hidden');
-  hudElements.forEach((el) => el.classList.remove('hidden'));
-  // Always start with chat panel closed when entering the world
-  setChatOpen(false);
 
   if (!hasEnteredWorld) {
     hasEnteredWorld = true;
     initializeCandyWorld();
-    showWelcomeGuide();
-  } else {
-    // Reconnecting to a new room after a room-full rejection
-    controller.inputEnabled = true;
-    network.connect(
-      currentProfile,
-      {
-        x: controller.position.x,
-        y: controller.position.y,
-        z: controller.position.z,
-        rotY: controller.rotationY,
-        moving: false,
-        pose: null,
-      },
-      currentRoomCode
-    );
   }
+  controller.inputEnabled = false;
+
+  if (action === 'join') {
+    btnJoinRoom.disabled = true;
+    btnJoinRoom.textContent = 'Mencari...';
+    btnCreateRoom.disabled = true;
+  } else {
+    btnCreateRoom.disabled = true;
+  }
+
+  network.connect(
+    currentProfile,
+    {
+      x: controller.position.x,
+      y: controller.position.y,
+      z: controller.position.z,
+      rotY: controller.rotationY,
+      moving: false,
+      pose: null,
+    },
+    currentRoomCode,
+    action
+  );
 }
 
 btnCreateRoom.addEventListener('click', () => {
   const freshCode = generateRoomCode();
-  enterWorldWithRoom(freshCode);
+  enterWorldWithRoom(freshCode, 'create');
 });
 
 joinRoomForm.addEventListener('submit', (e) => {
@@ -538,7 +559,7 @@ joinRoomForm.addEventListener('submit', (e) => {
     roomCodeInput.focus();
     return;
   }
-  enterWorldWithRoom(cleanCode);
+  enterWorldWithRoom(cleanCode, 'join');
 });
 
 btnBackToSetup.addEventListener('click', () => {

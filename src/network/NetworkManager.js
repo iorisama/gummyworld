@@ -26,10 +26,15 @@ export class NetworkManager {
     this.peers = new Map(); // id -> { ...playerData, _lastSeen }
     this.heartbeatInterval = null;
     this.cleanupInterval = null;
+    this.probeTimer = null;
+    this.pendingJoinAction = 'create';
+    this.isJoined = false;
   }
 
-  async connect(profile, initialState, roomCode = 'GUMMY') {
+  async connect(profile, initialState, roomCode = 'GUMMY', action = 'create') {
     this.disconnect();
+    this.pendingJoinAction = action === 'join' ? 'join' : 'create';
+    this.isJoined = false;
     this.roomCode = String(roomCode || 'GUMMY')
       .replace(/[^a-zA-Z0-9]/g, '')
       .toUpperCase()
@@ -79,7 +84,13 @@ export class NetworkManager {
         ...this.localProfile,
         ...this.localState,
         roomCode: this.roomCode,
+        action: this.pendingJoinAction,
       });
+    });
+
+    this.socket.on('room:not_found', ({ roomCode }) => {
+      this.cb.onRoomNotFound?.(roomCode);
+      this.disconnect();
     });
 
     this.socket.on('room:full', ({ roomCode, maxPlayers }) => {
@@ -89,6 +100,8 @@ export class NetworkManager {
 
     this.socket.on('room:init', ({ selfId, players, chatHistory }) => {
       this.selfId = selfId;
+      this.isJoined = true;
+      this.cb.onJoined?.(this.roomCode);
       players.forEach((p) => {
         if (p.id !== this.selfId) {
           this.peers.set(p.id, p);
@@ -155,6 +168,22 @@ export class NetworkManager {
       ...this.localState,
     });
 
+    const finishCloudJoin = () => {
+      if (this.isJoined) return;
+      this.isJoined = true;
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+      this.cb.onJoined?.(this.roomCode);
+      this._publishCloud('hello', makeHelloPacket());
+      this._publishCloud('who', { id: this.selfId });
+
+      // Periodic heartbeat every 4s so late joiners & presence stay 100% synced
+      this.heartbeatInterval = setInterval(() => {
+        this._publishCloud('hello', makeHelloPacket());
+      }, 4000);
+    };
+    this._finishCloudJoin = finishCloudJoin;
+
     // 1. BroadcastChannel for instant multi-tab sync on the same browser
     if (typeof BroadcastChannel !== 'undefined') {
       this.bc = new BroadcastChannel(`gummyland-room-${this.roomCode}`);
@@ -163,11 +192,6 @@ export class NetworkManager {
         if (!msg || msg.senderId === this.selfId) return;
         this._handleCloudEvent(msg.type, msg.payload, msg.senderId);
       };
-      this.bc.postMessage({
-        type: 'hello',
-        senderId: this.selfId,
-        payload: makeHelloPacket(),
-      });
     }
 
     // 2. Pure-browser WebSocket MQTT Pub/Sub (zero WebRTC NAT/firewall issues!)
@@ -179,9 +203,20 @@ export class NetworkManager {
         this.cb.onStatus?.('p2p-vercel', label);
       },
       onReady: () => {
-        // Announce ourselves immediately & request existing players in the room
-        this._publishCloud('hello', makeHelloPacket());
-        this._publishCloud('who', { id: this.selfId });
+        if (this.pendingJoinAction === 'create') {
+          finishCloudJoin();
+        } else {
+          // Verify room exists by probing active players in this room!
+          this._publishCloud('probe', { id: this.selfId });
+          clearTimeout(this.probeTimer);
+          this.probeTimer = setTimeout(() => {
+            if (!this.isJoined) {
+              const code = this.roomCode;
+              this.disconnect();
+              this.cb.onRoomNotFound?.(code);
+            }
+          }, 2400);
+        }
       },
       onMessage: (msg) => {
         if (!msg || msg.senderId === this.selfId) return;
@@ -190,10 +225,10 @@ export class NetworkManager {
     });
     this.mqtt.connect();
 
-    // Periodic heartbeat every 4s so late joiners & presence stay 100% synced
-    this.heartbeatInterval = setInterval(() => {
-      this._publishCloud('hello', makeHelloPacket());
-    }, 4000);
+    // Also probe same-browser tabs immediately if joining
+    if (this.pendingJoinAction === 'join' && this.bc) {
+      this.bc.postMessage({ type: 'probe', senderId: this.selfId, payload: { id: this.selfId } });
+    }
 
     // Clean up disconnected peers who haven't sent any packet for 14s
     this.cleanupInterval = setInterval(() => {
@@ -230,6 +265,40 @@ export class NetworkManager {
   _handleCloudEvent(type, payload, senderId) {
     if (!payload || senderId === this.selfId) return;
     const now = Date.now();
+
+    if (type === 'probe') {
+      // Only active joined players confirm that this room exists!
+      if (this.isJoined) {
+        this._publishCloud('probe_ack', {
+          id: this.selfId,
+          count: this.peers.size + 1,
+        });
+      }
+      return;
+    }
+
+    if (type === 'probe_ack') {
+      if (!this.isJoined && this.pendingJoinAction === 'join') {
+        if ((payload.count || 1) >= MAX_PLAYERS_PER_ROOM) {
+          const code = this.roomCode;
+          this.disconnect();
+          this.cb.onRoomFull?.(code, MAX_PLAYERS_PER_ROOM);
+          return;
+        }
+        this._finishCloudJoin?.();
+      }
+      return;
+    }
+
+    // Ignore regular room events while still verifying room existence
+    if (!this.isJoined) {
+      if (this.pendingJoinAction === 'join' && (type === 'hello' || type === 'move')) {
+        // Hearing a live player in the room also proves the room exists!
+        this._finishCloudJoin?.();
+      } else {
+        return;
+      }
+    }
 
     if (type === 'who') {
       // Someone just joined and asked who is here — immediately reply with our hello!
@@ -361,6 +430,11 @@ export class NetworkManager {
   }
 
   disconnect() {
+    this.isJoined = false;
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+    }
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
