@@ -8,7 +8,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
  */
 export const CUSTOM_AVATAR_CONFIG = {
   enabled: true,
-  modelUrl: '/models/player.glb',
+  modelUrl: `${import.meta.env.BASE_URL}models/player.glb`,
   scale: 1.05,
   yOffset: 0.0,
   idleClip: 'Idle',
