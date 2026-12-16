@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>GummyLand — Happy2ndAnnivGummy 🍬</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <!-- Dedicated Pre-World Setup Screen (Player MUST set Name & Color first) -->
+    <section id="setup-screen" class="setup-screen">
+      <div class="setup-card">
+        <!-- Left: Live 3D Rigged Gummy Bear Preview -->
+        <div class="setup-preview-panel">
+          <div class="preview-badge">✨ Happy2ndAnnivGummy ✨</div>
+          <div id="avatar-preview-container" class="preview-canvas-box"></div>
+          <div class="preview-nametag">
+            <span id="preview-color-dot" class="nameplate-dot"></span>
+            <span id="preview-name-label">Nama Kamu</span>
+          </div>
+          <p class="preview-hint">Preview 3D Gummy Bear-mu secara langsung</p>
+        </div>
+
+        <!-- Right: Required Name & Color Setup Form -->
+        <div class="setup-form-panel">
+          <div class="modal-badge">🍬 Langkah Persiapan</div>
+          <h1 class="modal-title">Siapkan Gummy-mu!</h1>
+          <p class="modal-subtitle">
+            Atur <strong>nama</strong> dan <strong>warna Gummy</strong> terlebih dahulu sebelum memasuki Kerajaan Permen.
+          </p>
+
+          <form id="join-form" novalidate>
+            <div class="form-group">
+              <label for="player-name">1. Nama Pemain <span class="req">*</span></label>
+              <input
+                id="player-name"
+                type="text"
+                maxlength="15"
+                placeholder="Huruf &amp; angka saja (maks. 15 karakter)"
+                autocomplete="off"
+                required
+              />
+              <small id="name-error" class="field-hint">Hanya huruf &amp; angka, 2–15 karakter (tanpa spasi/simbol/emoji).</small>
+            </div>
+
+            <div class="form-group">
+              <label>2. Pilih Warna Gummy <span class="req">*</span></label>
+              <div id="color-picker" class="color-grid"></div>
+              <div class="custom-color-row">
+                <label for="custom-color-input" class="custom-color-label">
+                  🎨 Atau pilih warna bebas:
+                </label>
+                <input id="custom-color-input" type="color" value="#ff6fa8" />
+                <span id="selected-color-name" class="selected-color-tag">Strawberry</span>
+              </div>
+            </div>
+
+            <button type="submit" id="join-submit-btn" class="primary-btn" disabled>
+              🍬 Masuk
+            </button>
+            <button type="button" id="cancel-edit-btn" class="secondary-btn hidden">
+              Batal
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: Create Room or Join Room Modal (Shown AFTER player clicks Masuk) -->
+    <section id="room-modal" class="setup-screen hidden">
+      <div class="room-choice-card">
+        <div class="modal-badge">🔑 Pilih Ruangan • Maks. 25 Pemain</div>
+        <h2 class="modal-title">Buat atau Gabung Ruang</h2>
+        <p class="modal-subtitle">
+          Halo <strong id="room-player-greeting">Gummy</strong>! Buat ruangan baru dengan kode otomatis atau masukkan kode 5 digit dari temanmu.
+        </p>
+
+        <div id="room-full-alert" class="room-alert hidden"></div>
+
+        <!-- Option A: Create New Room -->
+        <div class="room-option-box">
+          <div class="room-option-title">✨ Buat Ruangan Baru</div>
+          <p class="room-option-desc">Kode ruangan 5 digit (huruf &amp; angka) otomatis dibuat untuk kamu bagikan ke teman.</p>
+          <button type="button" id="btn-create-room" class="primary-btn">
+            ✨ Create Room
+          </button>
+        </div>
+
+        <div class="room-divider"><span>atau</span></div>
+
+        <!-- Option B: Join Existing Room -->
+        <form id="join-room-form" class="room-option-box" novalidate>
+          <div class="room-option-title">🔑 Gabung Ruangan Teman</div>
+          <p class="room-option-desc">Masukkan kode 5 digit huruf &amp; angka (tidak sensitif huruf besar/kecil).</p>
+          <div class="room-code-row">
+            <input
+              id="room-code-input"
+              type="text"
+              maxlength="5"
+              placeholder="Contoh: A7K2M"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button type="submit" id="btn-join-room" class="room-join-btn" disabled>
+              Join Room
+            </button>
+          </div>
+          <small id="room-error" class="field-hint">Masukkan tepat 5 karakter (huruf &amp; angka).</small>
+        </form>
+
+        <button type="button" id="btn-back-to-setup" class="secondary-btn">
+          ← Kembali Ubah Nama / Warna
+        </button>
+      </div>
+    </section>
+
+    <!-- 3D World Canvas Container (Hidden until Setup is Complete) -->
+    <div id="canvas-container" class="world-hidden"></div>
+
+    <!-- Floating 3D-to-2D Nameplates & Chat Bubbles -->
+    <div id="overlay-layer"></div>
+
+    <!-- Top HUD Bar -->
+    <header id="top-hud" class="hud-element hidden">
+      <div class="brand-pill">
+        <span class="brand-icon">🍬</span>
+        <div>
+          <div class="brand-title">Happy2ndAnnivGummy</div>
+          <div class="brand-sub">Kerajaan Permen • GummyLand</div>
+        </div>
+      </div>
+
+      <div class="top-right-pills">
+        <button class="status-pill room-pill-btn" id="room-code-pill" type="button" title="Klik untuk menyalin kode ruangan">
+          <span>🔑</span>
+          <span class="room-pill-prefix">Ruang:</span>
+          <span id="hud-room-code">-----</span>
+        </button>
+        <div class="status-pill" id="connection-pill" title="Mode Koneksi Multiplayer">
+          <span class="status-dot"></span>
+          <span id="connection-label">Menghubungkan...</span>
+        </div>
+        <div class="status-pill" id="online-pill">
+          <span>👥</span>
+          <span id="online-count">1</span>
+          <span>/25</span>
+        </div>
+        <button class="icon-btn" id="btn-touch-toggle" title="Tampilkan / Sembunyikan Joystick">🎮</button>
+        <button class="icon-btn" id="btn-customize" title="Ubah Nama & Warna">🎨</button>
+        <button class="icon-btn" id="btn-photo-mode" title="Mode Foto (Sembunyikan UI)">📸</button>
+      </div>
+    </header>
+
+    <!-- Photo Mode Controls Bar (Shown only in Photo Mode; nameplates stay visible!) -->
+    <div id="photo-mode-ui" class="hidden">
+      <div class="photo-top-bar">
+        <div class="photo-hint-pill">
+          <span>📸 Mode Foto (Free Cam)</span>
+          <span class="photo-hint-keys">• WASD: Gerak • Q/E: Turun/Naik • Drag: Putar</span>
+        </div>
+        <button id="btn-exit-photo" type="button">✕ Keluar Mode Foto</button>
+      </div>
+
+      <!-- Mobile Camera Up/Down Buttons in Photo Mode -->
+      <div class="photo-vertical-controls">
+        <button id="btn-cam-up" class="photo-v-btn" type="button" aria-label="Kamera Naik">⬆ Naik</button>
+        <button id="btn-cam-down" class="photo-v-btn" type="button" aria-label="Kamera Turun">⬇ Turun</button>
+      </div>
+
+      <!-- Photo Pose Picker Dock -->
+      <div id="photo-pose-dock" class="photo-pose-dock" aria-label="Pilih Pose Foto"></div>
+    </div>
+
+    <!-- Floating Mobile Chat Button (shown when chat drawer is closed on mobile/compact screens) -->
+    <button id="mobile-chat-btn" class="hud-element hidden" title="Buka Obrolan">
+      <span>💬</span>
+      <span id="chat-unread-badge" class="unread-badge hidden">0</span>
+    </button>
+
+    <!-- Global Chat Panel -->
+    <aside id="chat-panel" class="hud-element hidden">
+      <div class="chat-header">
+        <span>💬 Obrolan Kerajaan</span>
+        <button id="btn-toggle-chat" class="chat-min-btn" title="Perkecil / Tutup">−</button>
+      </div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <form id="chat-form" class="chat-form" autocomplete="off">
+        <input
+          id="chat-input"
+          type="text"
+          maxlength="180"
+          placeholder="Ketik pesan..."
+        />
+        <button type="submit" class="chat-send-btn">Kirim</button>
+      </form>
+    </aside>
+
+    <!-- Bottom Action & Emote Dock -->
+    <nav id="action-dock" class="hud-element hidden">
+      <button class="dock-btn" data-emote="heart" title="Kirim Hati (1)">
+        <span class="dock-emoji">❤️</span>
+        <span class="dock-label">Hati</span>
+      </button>
+      <button class="dock-btn" data-emote="confetti" title="Ledakan Konfeti (2)">
+        <span class="dock-emoji">🎉</span>
+        <span class="dock-label">Konfeti</span>
+      </button>
+      <button class="dock-btn" data-emote="wave" title="Melambai (3)">
+        <span class="dock-emoji">👋</span>
+        <span class="dock-label">Halo</span>
+      </button>
+      <button class="dock-btn dock-btn-accent" id="btn-fireworks" title="Nyalakan Kembang Api! (4)">
+        <span class="dock-emoji">🎆</span>
+        <span class="dock-label">Kembang Api</span>
+      </button>
+      <button class="dock-btn" id="btn-stage" title="Ke Panggung Happy2ndAnnivGummy (5)">
+        <span class="dock-emoji">🎂</span>
+        <span class="dock-label">Panggung</span>
+      </button>
+    </nav>
+
+    <!-- Controls Hint Pill -->
+    <div id="controls-hint" class="hud-element hidden">
+      <span>WASD / Panah: Jalan</span>
+      <span>•</span>
+      <span>Spasi: Lompat</span>
+      <span>•</span>
+      <span>Drag Layar: Putar Kamera</span>
+    </div>
+
+    <!-- Mobile Touch Controls (Auto-enabled on mobile/touch devices or via 🎮 toggle) -->
+    <div id="mobile-controls" class="hud-element hidden">
+      <div id="joystick-zone" aria-label="Virtual Joystick">
+        <span class="joy-arrow joy-up">▲</span>
+        <span class="joy-arrow joy-down">▼</span>
+        <span class="joy-arrow joy-left">◄</span>
+        <span class="joy-arrow joy-right">►</span>
+        <div id="joystick-knob"></div>
+      </div>
+      <button id="mobile-jump-btn" type="button" aria-label="Lompat">
+        <span class="jump-icon">⬆️</span>
+        <span class="jump-label">Lompat</span>
+      </button>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
