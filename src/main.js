@@ -387,6 +387,22 @@ const btnBackToSetup = document.getElementById('btn-back-to-setup');
 
 const hudRoomCodeEl = document.getElementById('hud-room-code');
 const roomCodePill = document.getElementById('room-code-pill');
+const welcomeGuide = document.getElementById('welcome-guide');
+const btnCloseGuide = document.getElementById('btn-close-guide');
+let guideAutoHideTimer = null;
+
+function showWelcomeGuide() {
+  welcomeGuide.classList.remove('hidden');
+  if (guideAutoHideTimer) clearTimeout(guideAutoHideTimer);
+  guideAutoHideTimer = setTimeout(() => {
+    welcomeGuide.classList.add('hidden');
+  }, 12000);
+}
+
+btnCloseGuide.addEventListener('click', () => {
+  welcomeGuide.classList.add('hidden');
+  if (guideAutoHideTimer) clearTimeout(guideAutoHideTimer);
+});
 const colorPicker = document.getElementById('color-picker');
 const customColorInput = document.getElementById('custom-color-input');
 const selectedColorName = document.getElementById('selected-color-name');
@@ -454,6 +470,7 @@ function enterWorldWithRoom(code) {
   if (!hasEnteredWorld) {
     hasEnteredWorld = true;
     initializeCandyWorld();
+    showWelcomeGuide();
   } else {
     // Reconnecting to a new room after a room-full rejection
     controller.inputEnabled = true;

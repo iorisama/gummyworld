@@ -1,5 +1,22 @@
 import { io } from 'socket.io-client';
-import { joinRoom } from 'trystero/mqtt';
+import { joinRoom } from 'trystero/nostr';
+
+const RELIABLE_NOSTR_RELAYS = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.primal.net',
+  'wss://relay.snort.social',
+  'wss://relay.nostr.band',
+  'wss://nostr.mom',
+];
+
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
 
 /**
  * Dual-mode Multiplayer NetworkManager:
@@ -160,10 +177,15 @@ export class NetworkManager {
       });
     }
 
-    // 2. Trystero WebRTC P2P Mesh scoped to this 5-char room code
+    // 2. Trystero WebRTC P2P Mesh via browser-native Nostr relays (zero Node polyfills!)
     try {
       const room = joinRoom(
-        { appId: 'gummyland-happy2ndannivgummy-v1' },
+        {
+          appId: 'gummyland-happy2ndannivgummy-v2',
+          relayUrls: RELIABLE_NOSTR_RELAYS,
+          relayRedundancy: 4,
+          rtcConfig: RTC_CONFIG,
+        },
         `candy-room-${this.roomCode}`
       );
       this.p2pRoom = room;
@@ -176,8 +198,24 @@ export class NetworkManager {
 
       this.p2pActions = { sendHello, sendMove, sendChat, sendEmote, sendFireworks };
 
+      const makeHelloPacket = () => ({
+        id: this.selfId,
+        ...this.localProfile,
+        ...this.localState,
+      });
+
       room.onPeerJoin((peerId) => {
-        sendHello({ id: this.selfId, ...this.localProfile, ...this.localState }, peerId);
+        // Send immediately and once more after 700ms so late channel opens never miss it
+        sendHello(makeHelloPacket(), peerId);
+        setTimeout(() => {
+          if (this.p2pRoom === room) {
+            try {
+              sendHello(makeHelloPacket(), peerId);
+            } catch {
+              // ignore if peer already left
+            }
+          }
+        }, 700);
       });
 
       room.onPeerLeave((peerId) => {
@@ -212,14 +250,20 @@ export class NetworkManager {
       console.warn('[NetworkManager] P2P WebRTC unavailable, using local BroadcastChannel:', err);
     }
 
-    // Periodic hello/keepalive for late-joining tabs
+    // Periodic hello/keepalive across BOTH WebRTC peers and same-browser tabs
     this.heartbeatInterval = setInterval(() => {
-      this._broadcastLocal('hello', {
+      const packet = {
         id: this.selfId,
         ...this.localProfile,
         ...this.localState,
-      });
-    }, 5000);
+      };
+      try {
+        this.p2pActions.sendHello?.(packet);
+      } catch {
+        // ignore
+      }
+      this._broadcastLocal('hello', packet);
+    }, 3500);
 
     window.addEventListener('beforeunload', () => {
       if (this.bc) {
